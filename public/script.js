@@ -19,17 +19,15 @@ const storeNameEl = document.getElementById("storeName");
 const storeStatusEl = document.getElementById("storeStatus");
 const loaderEl = document.getElementById("loader");
 const barcodeInput = document.getElementById("barcodeInput");
-const cartEl = document.getElementById("cart");
-const totalEl = document.getElementById("total");
 const welcomeSection = document.getElementById("welcome-section");
 const scannerSection = document.getElementById("scanner-section");
 const cartSection = document.getElementById("cart-section");
 const startBtn = document.getElementById("startBtn");
-const payBtn = document.getElementById("payBtn");
 const cartPreviewEl = document.getElementById("cart-preview");
 const cartItemsCountEl = document.getElementById("cart-items-count");
 const cartDetailsEl = document.getElementById("cart-details");
 const cartTotalEl = document.getElementById("cart-total");
+const rootContainerEl = document.querySelector(".card") || document.body;
 // Removed proceedToPaymentBtn as it's not in HTML
 
 // State
@@ -57,6 +55,27 @@ let cart = {};
 let StoreData = null;
 let isScanning = false;
 
+function setLoaderVisible(visible) {
+    if (loaderEl) {
+        loaderEl.style.display = visible ? "flex" : "none";
+    }
+}
+
+async function getStoreDocWithFallback(storeId) {
+    const primaryDoc = await db.collection("Stores").doc(storeId).get();
+    if (primaryDoc.exists) return primaryDoc;
+    return db.collection("stores").doc(storeId).get();
+}
+
+async function createOrderWithFallback(storeId, orderData) {
+    try {
+        return await db.collection("Stores").doc(storeId).collection("orders").add(orderData);
+    } catch (primaryError) {
+        console.warn("Primary order path failed. Falling back to lowercase stores.", primaryError);
+        return db.collection("stores").doc(storeId).collection("orders").add(orderData);
+    }
+}
+
 // 🟢 STEP 1: Check Store ID
 // BYPASS QR SECURITY - Commented out to allow access without valid store QR
 /*
@@ -73,9 +92,9 @@ fetchStore();
 
 // 🟢 STEP 2: Fetch store
 function fetchStore() {
-    db.collection("Stores").doc(STORE_ID).get()
+    getStoreDocWithFallback(STORE_ID)
         .then(doc => {
-            loaderEl.style.display = "none";
+            setLoaderVisible(false);
 
             if (!doc.exists) {
                 // BYPASS: Create mock store data for testing when store doesn't exist
@@ -103,7 +122,7 @@ function fetchStore() {
             welcomeSection.classList.remove("hidden");
         })
         .catch(() => {
-            loaderEl.style.display = "none";
+            setLoaderVisible(false);
             // BYPASS: Fallback to mock data on error
             console.log("Error loading store, using mock data");
             StoreData = {
@@ -118,17 +137,23 @@ function fetchStore() {
 }
 
 // Start button
-startBtn.addEventListener("click", () => {
-    console.log("Start button clicked - going to scanner");
-    welcomeSection.classList.add("hidden");
-    scannerSection.classList.remove("hidden");
-    cartSection.classList.add("hidden"); // Make sure cart section is hidden
-    barcodeInput.focus();
-    console.log("Scanner section should now be visible");
-});
+if (startBtn) {
+    startBtn.addEventListener("click", () => {
+        console.log("Start button clicked - going to scanner");
+        welcomeSection?.classList.add("hidden");
+        scannerSection?.classList.remove("hidden");
+        cartSection?.classList.add("hidden");
+        barcodeInput?.focus();
+        console.log("Scanner section should now be visible");
+    });
+}
 
 // 🟢 Scan Product
 function scanProduct() {
+    if (!barcodeInput) {
+        alert("Barcode input is unavailable.");
+        return;
+    }
     const barcode = barcodeInput.value.trim();
 
     console.log("Scanning barcode:", barcode);
@@ -270,16 +295,30 @@ function scanProduct() {
 // 📷 Camera Logic
 let html5QrCode;
 let cameraRunning = false;
+function setCameraButtonLabel(label) {
+    const cameraButton = document.querySelector("button[onclick='toggleCamera()']");
+    if (cameraButton) cameraButton.innerHTML = label;
+}
 
 function toggleCamera() {
     const readerEl = document.getElementById("reader");
+    if (!readerEl) {
+        alert("Camera area is unavailable.");
+        return;
+    }
 
     if (cameraRunning) {
         // Stop camera
+        if (!html5QrCode) {
+            cameraRunning = false;
+            readerEl.style.display = "none";
+            setCameraButtonLabel("Scan with Camera");
+            return;
+        }
         html5QrCode.stop().then(() => {
             readerEl.style.display = "none";
             cameraRunning = false;
-            document.querySelector("button[onclick='toggleCamera()']").innerHTML = "📷 Scan with Camera";
+            setCameraButtonLabel("Scan with Camera");
         }).catch(err => {
             console.log("Failed to stop camera", err);
         });
@@ -290,7 +329,7 @@ function toggleCamera() {
     readerEl.style.display = "block";
     html5QrCode = new Html5Qrcode("reader");
 
-    document.querySelector("button[onclick='toggleCamera()']").innerHTML = "❌ Stop Camera";
+    setCameraButtonLabel("Stop Camera");
     cameraRunning = true;
 
     const config = { fps: 10, qrbox: { width: 250, height: 250 } };
@@ -301,7 +340,7 @@ function toggleCamera() {
             alert("Camera error: " + err);
             readerEl.style.display = "none";
             cameraRunning = false;
-            document.querySelector("button[onclick='toggleCamera()']").innerHTML = "📷 Scan with Camera";
+            setCameraButtonLabel("Scan with Camera");
         });
 }
 
@@ -311,6 +350,7 @@ function onScanSuccess(decodedText, decodedResult) {
     // Play beep sound (optional)
 
     // Fill input and trigger scan
+    if (!barcodeInput) return;
     barcodeInput.value = decodedText;
     scanProduct();
 
@@ -327,28 +367,38 @@ function onScanFailure(error) {
 
 // 🟢 Render Cart
 function renderCart() {
-    // Update cart preview in scanner section
-    const itemCount = Object.keys(cart).length;
-    const totalItems = Object.values(cart).reduce((sum, item) => sum + item.qty, 0);
+    const entries = Object.entries(cart);
+    const itemCount = entries.length;
+    const totalItems = entries.reduce((sum, [, item]) => sum + item.qty, 0);
+    const total = entries.reduce((sum, [, item]) => sum + (item.price * item.qty), 0);
 
-    cartItemsCountEl.textContent = `${itemCount} items (${totalItems} total)`;
+    if (cartItemsCountEl) {
+        cartItemsCountEl.textContent = `${itemCount} items (${totalItems} total)`;
+    }
 
-    // Update detailed cart view
+    if (cartPreviewEl) {
+        if (itemCount === 0) {
+            cartPreviewEl.textContent = "Scan an item to see it here.";
+        } else {
+            const lastItem = entries[entries.length - 1][1];
+            cartPreviewEl.textContent = `${lastItem.name} x${lastItem.qty} | Rs ${total.toFixed(2)}`;
+        }
+    }
+
+    if (!cartDetailsEl || !cartTotalEl) {
+        return;
+    }
+
     cartDetailsEl.innerHTML = "";
-    let total = 0;
-    let hasItems = false;
 
-    if (Object.keys(cart).length === 0) {
+    if (itemCount === 0) {
         cartDetailsEl.innerHTML = '<div style="text-align: center; color: #666; padding: 40px;">Your cart is empty</div>';
         cartTotalEl.innerHTML = "";
         return;
     }
 
-    Object.values(cart).forEach(item => {
-        hasItems = true;
+    entries.forEach(([barcode, item]) => {
         const itemTotal = item.price * item.qty;
-        total += itemTotal;
-
         const itemDiv = document.createElement("div");
         itemDiv.className = "cart-item-detailed";
         itemDiv.style.cssText = `
@@ -365,18 +415,18 @@ function renderCart() {
         itemDiv.innerHTML = `
             <div style="flex: 1;">
                 <div style="font-weight: bold; color: #00e676;">${item.name}</div>
-                <div style="color: #ccc; font-size: 14px;">₹${item.price.toFixed(2)} each</div>
+                <div style="color: #ccc; font-size: 14px;">Rs ${item.price.toFixed(2)} each</div>
             </div>
             <div style="display: flex; align-items: center; gap: 15px;">
                 <div style="display: flex; align-items: center; gap: 10px;">
-                    <button onclick="updateQuantity('${Object.keys(cart).find(key => cart[key] === item)}', -1)"
+                    <button onclick="updateQuantity('${barcode}', -1)"
                             style="background: #ff5252; color: white; border: none; border-radius: 50%; width: 30px; height: 30px; cursor: pointer; font-size: 16px;">-</button>
                     <span style="min-width: 30px; text-align: center;">${item.qty}</span>
-                    <button onclick="updateQuantity('${Object.keys(cart).find(key => cart[key] === item)}', 1)"
+                    <button onclick="updateQuantity('${barcode}', 1)"
                             style="background: #00e676; color: white; border: none; border-radius: 50%; width: 30px; height: 30px; cursor: pointer; font-size: 16px;">+</button>
                 </div>
                 <div style="font-weight: bold; color: #00e676; min-width: 80px; text-align: right;">
-                    ₹${itemTotal.toFixed(2)}
+                    Rs ${itemTotal.toFixed(2)}
                 </div>
             </div>
         `;
@@ -384,11 +434,10 @@ function renderCart() {
         cartDetailsEl.appendChild(itemDiv);
     });
 
-    // Update total display
     cartTotalEl.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center;">
             <span style="font-size: 18px; font-weight: bold;">Total Amount:</span>
-            <span style="font-size: 24px; font-weight: bold; color: #00e676;">₹${total.toFixed(2)}</span>
+            <span style="font-size: 24px; font-weight: bold; color: #00e676;">Rs ${total.toFixed(2)}</span>
         </div>
     `;
 } // Initiate Payment Handler
@@ -408,79 +457,61 @@ function initiatePayment(mode) {
 }
 
 async function checkout() {
-    // 1. Initial local calculation (for UI feedback, replaced by verification)
     const localTotal = calculateTotal();
     const sessionId = "SESS_" + Date.now();
 
-    // Ensure we have store data
     if (!StoreData || !StoreData.upi_id) {
         console.warn("Store data missing, using fallback for test");
         StoreData = { store_name: "Test Store", upi_id: "7032598231@ybl" };
     }
 
-    // 🔒 SECURE CHECKOUT: Verify prices from Firestore
     let verifiedTotal = 0;
-    let verifiedItems = {}; // Rebuild cart with verified data if needed, or just validate total
+    let verifiedItems = {};
 
     try {
-        loaderEl.style.display = "flex"; // Show loader during verification
+        setLoaderVisible(true);
+        const cartItems = Object.entries(cart);
 
-        // Parallel fetch for speed, or sequential for simplicity. Sequential for now to ensure accuracy.
-        // Convert cart object to array for iteration
-        const cartItems = Object.values(cart);
-
-        for (const item of cartItems) {
-            // Looking up by barcode (which is key in cart object, but we have clean access here)
-            // We need to find the key (barcode) for this item
-            const barcode = Object.keys(cart).find(key => cart[key] === item);
-
-            if (!barcode) continue;
-
+        for (const [barcode, item] of cartItems) {
             const doc = await db.collection("Products")
                 .doc(STORE_ID)
                 .collection("items")
                 .doc(barcode)
                 .get();
 
-            if (doc.exists) {
-                const serverPrice = Number(doc.data().price); // Ensure number
-                if (!isNaN(serverPrice)) {
-                    verifiedTotal += serverPrice * item.qty;
-                    verifiedItems[barcode] = {
-                        ...item,
-                        price: serverPrice // Overwrite with server price
-                    };
-                } else {
-                    console.error("Invalid price in DB for", item.name);
-                }
-            } else {
-                console.warn("Product verification failed (removed?):", item.name);
-                // Decide strategy: Allow with old price or skip? 
-                // Strict mode: Skip or fail. For now, we skip adding cost -> customer benefits or error?
-                // Real world: Alert user "Price changed or item unavailable".
+            if (!doc.exists) {
                 alert(`Item '${item.name}' verified availability failed. Please re-scan.`);
-                loaderEl.style.display = "none";
+                setLoaderVisible(false);
                 return;
             }
+
+            const serverPrice = Number(doc.data().price);
+            if (isNaN(serverPrice)) {
+                alert(`Invalid price found for '${item.name}'. Please re-scan.`);
+                setLoaderVisible(false);
+                return;
+            }
+
+            verifiedTotal += serverPrice * item.qty;
+            verifiedItems[barcode] = {
+                ...item,
+                price: serverPrice
+            };
         }
     } catch (error) {
         console.error("Price verification failed", error);
         alert("Unable to verify prices. Please check internet connection.");
-        loaderEl.style.display = "none";
+        setLoaderVisible(false);
         return;
     }
 
     console.log(`Local Total: ${localTotal}, Verified Total: ${verifiedTotal}`);
 
-    // Update local cart/total just in case (optional, but good for data consistency)
-    // cart = verifiedItems; 
-
-    // 2. Create the session in Firestore with VERIFIED total
     try {
         await db.collection("sessions").doc(sessionId).set({
             store_id: STORE_ID || "store_001",
-            items: cart, // Storing what user "thought" they bought, or verify? User requested 'items: cart'
-            verified_items: verifiedItems, // Optional: store verified version too
+            items: cart,
+            verified_items: verifiedItems,
             total: verifiedTotal,
             status: "payment_initiated",
             created_at: firebase.firestore.FieldValue.serverTimestamp()
@@ -489,20 +520,16 @@ async function checkout() {
     } catch (error) {
         console.error("Error creating session:", error);
         alert("Failed to initialize payment session. Please try again.");
-        loaderEl.style.display = "none";
+        setLoaderVisible(false);
         return;
     }
 
-    loaderEl.style.display = "none"; // Hide loader
+    setLoaderVisible(false);
 
-    // 3. Generate UPI Deep Link with VERIFIED Total
     const upiLink = `upi://pay?pa=${StoreData.upi_id}&pn=${encodeURIComponent(StoreData.store_name)}&am=${verifiedTotal.toFixed(2)}&cu=INR&tn=${sessionId}`;
-
-    // 4. Trigger Payment (Redirect)
     console.log("Redirecting to:", upiLink);
     window.location.href = upiLink;
 
-    // 5. Show Verification QR
     showVerificationScreen(sessionId);
 }
 
@@ -542,7 +569,7 @@ function showVerificationScreen(sessionId) {
         </div>
     `;
 
-    document.body.appendChild(verificationSection);
+    rootContainerEl.appendChild(verificationSection);
 
     // Generate QR for the Session ID (for Merchant to scan)
     try {
@@ -572,7 +599,7 @@ function checkPaymentStatus(sessionId) {
     });
 }
 
-function payNow(mode) {
+async function payNow(mode) {
     console.log("payNow() called with mode:", mode);
     console.log("StoreData:", StoreData);
 
@@ -613,22 +640,18 @@ function payNow(mode) {
         renderCart();
     };
 
-    // Add order to Firestore
-    db.collection("Stores").doc(STORE_ID).collection("orders").add(orderData)
-        .then((docRef) => {
-            const orderId = docRef.id;
-            console.log("Order created ID:", orderId);
-
-            const qrData = `SCANPAY_ORDER:${orderId}:${STORE_ID}`;
-            showPaymentQR(qrData, total, mode);
-
-            cart = {};
-            renderCart();
-        })
-        .catch((error) => {
-            console.error("Firebase failed:", error);
-            createMockOrder();
-        });
+    try {
+        const docRef = await createOrderWithFallback(STORE_ID, orderData);
+        const orderId = docRef.id;
+        console.log("Order created ID:", orderId);
+        const qrData = `SCANPAY_ORDER:${orderId}:${STORE_ID}`;
+        showPaymentQR(qrData, total, mode);
+        cart = {};
+        renderCart();
+    } catch (error) {
+        console.error("Firebase failed:", error);
+        createMockOrder();
+    }
 }
 
 // Show payment QR & specific UI based on mode
@@ -682,7 +705,7 @@ function showPaymentQR(qrData, amount, mode) {
         </button>
     `;
 
-    document.querySelector(".card").appendChild(paymentSection);
+    rootContainerEl.appendChild(paymentSection);
 
     try {
         new QRCode(document.getElementById("qr-code"), {
@@ -709,6 +732,11 @@ function startNewSession() {
         if (paymentSection) {
             paymentSection.remove();
             console.log("Payment section removed");
+        }
+        const receiptSection = document.getElementById("receipt-section");
+        if (receiptSection) {
+            receiptSection.remove();
+            console.log("Receipt section removed");
         }
 
         // Hide all sections and show welcome
@@ -738,16 +766,16 @@ function startNewSession() {
 
 // Go to cart function
 function goToCart() {
-    scannerSection.classList.add("hidden");
-    cartSection.classList.remove("hidden");
+    scannerSection?.classList.add("hidden");
+    cartSection?.classList.remove("hidden");
     renderCart(); // Refresh cart display
 }
 
 // Back to scanner function
 function backToScanner() {
-    cartSection.classList.add("hidden");
-    scannerSection.classList.remove("hidden");
-    barcodeInput.focus();
+    cartSection?.classList.add("hidden");
+    scannerSection?.classList.remove("hidden");
+    barcodeInput?.focus();
 }
 
 // function proceedToPayment (Deprecated/Removed)
@@ -766,9 +794,11 @@ function updateQuantity(barcode, change) {
     renderCart();
 }
 
-barcodeInput.addEventListener("keypress", e => {
-    if (e.key === "Enter") scanProduct();
-});
+if (barcodeInput) {
+    barcodeInput.addEventListener("keypress", e => {
+        if (e.key === "Enter") scanProduct();
+    });
+}
 
 
 
@@ -828,7 +858,7 @@ function showReceipt(orderId, orderData) {
         <button onclick="startNewSession()" style="margin-top: 20px;">🔄 Start New Order</button>
     `;
 
-    document.body.appendChild(receiptSection);
+    rootContainerEl.appendChild(receiptSection);
 }
 
 // Update item quantity in cart (Fixed duplicate function)
@@ -842,3 +872,6 @@ document.addEventListener("keydown", e => {
         startNewSession();
     }
 });
+
+
+
