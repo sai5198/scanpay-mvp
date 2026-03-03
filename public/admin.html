@@ -91,34 +91,60 @@
     </div>
 
     <script>
-        // TODO: REPLACE WITH YOUR FIREBASE CONFIG
         const firebaseConfig = {
-            apiKey: "YOUR_API_KEY",
-            authDomain: "YOUR_PROJECT.firebaseapp.com",
-            projectId: "YOUR_PROJECT_ID",
-            storageBucket: "YOUR_PROJECT.appspot.com",
-            messagingSenderId: "YOUR_ID",
-            appId: "YOUR_APP_ID"
+            apiKey: "AIzaSyC9vA-cnki4Rm-1QW8Y6GiCagw5yiu6UOs",
+            authDomain: "scanpay-7a3fd.firebaseapp.com",
+            projectId: "scanpay-7a3fd",
+            storageBucket: "scanpay-7a3fd.firebasestorage.app",
+            messagingSenderId: "979835689544",
+            appId: "1:979835689544:web:d2dd608932a68a3da1167d"
         };
-        firebase.initializeApp(firebaseConfig);
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
         const db = firebase.firestore();
 
         // Get Store ID from URL
         const urlParams = new URLSearchParams(window.location.search);
         const storeId = urlParams.get('store_id') || 'store_001';
 
+        db.collection("Stores").doc(storeId).get().then((doc) => {
+            if (!doc.exists) return;
+            const data = doc.data() || {};
+            document.getElementById("storeName").value = data.store_name || "";
+            document.getElementById("vpa").value = data.upi_id || "";
+        }).catch((error) => {
+            console.warn("Unable to preload store settings", error);
+        });
+
         // 1. Initialize Scanner
         const html5QrCode = new Html5Qrcode("reader");
         html5QrCode.start({ facingMode: "environment" }, { fps: 10, qrbox: 250 },
             (decodedText) => { document.getElementById('barcode').value = decodedText; }
-        );
+        ).catch((error) => {
+            console.warn("Scanner start failed. Manual barcode entry still works.", error);
+            document.getElementById("reader").style.display = "none";
+        });
 
         // 2. Save Store Meta
         function saveStoreSettings() {
-            const name = document.getElementById('storeName').value;
-            const vpa = document.getElementById('vpa').value;
-            db.collection("stores").doc(storeId).set({ name, vpa }, { merge: true })
-                .then(() => alert("Store Updated!"));
+            const name = document.getElementById('storeName').value.trim();
+            const vpa = document.getElementById('vpa').value.trim();
+            if (!name || !vpa) {
+                alert("Store name and UPI ID are required.");
+                return;
+            }
+            db.collection("Stores").doc(storeId).set({
+                store_name: name,
+                upi_id: vpa,
+                status: "ACTIVE",
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+            }, { merge: true })
+                .then(() => alert("Store Updated!"))
+                .catch((error) => {
+                    console.error("Store update failed", error);
+                    alert("Failed to update store settings.");
+                });
         }
 
         // 3. Add Product to Firestore
@@ -127,20 +153,25 @@
             const name = document.getElementById('pName').value;
             const price = parseFloat(document.getElementById('pPrice').value);
 
-            if (!barcode || !name || !price) return alert("Fill all fields");
+            if (!barcode || !name || !price || isNaN(price) || price <= 0) return alert("Enter valid product details");
 
             db.collection("Products").doc(storeId).collection("items").doc(barcode).set({
-                name, price, timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                name,
+                price,
+                disabled: false,
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
             }).then(() => {
                 alert("Product Added!");
                 document.getElementById('pName').value = '';
                 document.getElementById('pPrice').value = '';
                 document.getElementById('barcode').value = '';
+            }).catch((error) => {
+                console.error("Product add failed", error);
+                alert("Failed to add product.");
             });
         }
 
-        // 4. Live Inventory Listener
-        db.collection("Products").doc(storeId).collection("items")
+        // 4. Live Inventory Listener        db.collection("Products").doc(storeId).collection("items")
             .onSnapshot((snapshot) => {
                 const list = document.getElementById('productList');
                 list.innerHTML = "";
@@ -148,9 +179,13 @@
                     const p = doc.data();
                     list.innerHTML += `<div class="product-item">
                         <span><b>${p.name}</b> (${doc.id})</span>
-                        <span>₹${p.price}</span>
+                        <span>Rs ${p.price}</span>
                     </div>`;
                 });
+            }, (error) => {
+                console.error("Inventory listener failed", error);
+                document.getElementById('productList').innerHTML = "Unable to load inventory.";
+            });
             });
 
         // 5. Generate Entrance QR
@@ -196,3 +231,4 @@
 </body>
 
 </html>
+
